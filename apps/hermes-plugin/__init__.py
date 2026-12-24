@@ -17,6 +17,7 @@ START_TIMEOUT_S = 5.0
 REFRESH_S = 5.0
 RETRY_S = 30.0
 MANIFEST = Path(__file__).parent / "plugin.yaml"
+READS = frozenset({"search", "read_thread"})
 
 
 def plugin_version() -> str:
@@ -38,6 +39,7 @@ class InboxPlugin:
         self.routes: dict = {}
         self.words: dict = {}
         self.told: set = set()
+        self.users = hermes.InboxUsers()
         self.lock = threading.Lock()
         self.hooked = False
         self.failed = None
@@ -143,8 +145,13 @@ class InboxPlugin:
             return json.dumps({"error": "The Plannotator Inbox connection is not running."})
         key = hermes.session_key()
         wakes = hermes.injection_granted(self.ctx)
-        if wakes:
+        if wakes and (key in self.opened or (args or {}).get("action") not in READS):
+            self.users.add(self.inbox_session(key))
+            first = key not in self.opened
             self.watch(link, key)
+            if first:
+                # The turn is running: without this the Inbox would take the session for idle.
+                link.send({"type": "state", "session": self.inbox_session(key), "busy": True})
         text, is_error = link.call(self.inbox_session(key), self.ctx.session_cwd() or "", args if isinstance(args, dict) else {}, wakes)
         if is_error:
             return json.dumps({"error": text})
@@ -160,6 +167,9 @@ class InboxPlugin:
         key = hermes.session_key()
         if session_id:
             self.keys[session_id] = key
+        # Only a session that has used the Inbox is listed there; the rest would each be a row that never says anything.
+        if key not in self.opened and self.inbox_session(key) not in self.users:
+            return None
         self.watch(link, key)
         link.send({"type": "state", "session": self.inbox_session(key), "busy": True})
         return None

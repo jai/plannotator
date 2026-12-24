@@ -31,9 +31,10 @@ class PluginTest(unittest.TestCase):
         self.dir = Path(tempfile.mkdtemp(prefix="hermes-plugin-"))
         self.log = self.dir / "log.jsonl"
         FAKE.chmod(FAKE.stat().st_mode | stat.S_IXUSR)
-        self.saved = {key: os.environ.get(key) for key in ("PLANNOTATOR_BIN", "FAKE_PLANNOTATOR_LOG", "FAKE_NEVER_RAN", "TELEGRAM_ALLOWED_USERS", "DISCORD_ALLOWED_USERS")}
+        self.saved = {key: os.environ.get(key) for key in ("PLANNOTATOR_BIN", "FAKE_PLANNOTATOR_LOG", "FAKE_NEVER_RAN", "HERMES_HOME", "TELEGRAM_ALLOWED_USERS", "DISCORD_ALLOWED_USERS")}
         os.environ["PLANNOTATOR_BIN"] = str(FAKE)
         os.environ["FAKE_PLANNOTATOR_LOG"] = str(self.log)
+        os.environ["HERMES_HOME"] = str(self.dir / "home")
         for key in ("TELEGRAM_ALLOWED_USERS", "DISCORD_ALLOWED_USERS"):
             os.environ.pop(key, None)
         host.reset_platforms()
@@ -130,6 +131,7 @@ class PluginTest(unittest.TestCase):
 
     def test_a_turn_that_ends_well_sends_its_answer_as_words_and_a_failed_one_does_not(self):
         hermes = self.start()
+        self.call(hermes, "ses_cli", "cli")
         with hermes.turn("ses_cli", "cli", cwd=str(self.dir), answer="Half a thought", completed=False):
             pass
         with hermes.turn("ses_cli", "cli", cwd=str(self.dir), answer="Added the retry on 409."):
@@ -137,6 +139,29 @@ class PluginTest(unittest.TestCase):
         kinds = lambda: [(r.get("type"), r.get("text"), r.get("busy")) for r in requests(self.log) if r.get("type") in ("words", "state")]
         self.assertTrue(until(lambda: kinds()[-2:] == [("words", "Added the retry on 409.", None), ("state", None, False)]))
         self.assertEqual([k for k in kinds() if k[0] == "words"], [("words", "Added the retry on 409.", None)])
+
+    def about(self, session) -> list:
+        return [(r["type"], r.get("busy")) for r in requests(self.log) if r.get("type") in ("open", "state", "close") and r.get("session") == session]
+
+    def test_a_session_is_listed_only_once_it_uses_the_inbox_and_is_busy_until_that_turn_ends(self):
+        hermes = self.start()
+        with hermes.turn("ses_quiet", "cli", cwd=str(self.dir), answer="Done."):
+            pass
+        self.call(hermes, "ses_reader", "cli", action="search")
+        self.call(hermes, "ses_asks", "cli")
+        self.assertTrue(until(lambda: self.about("ses_asks") == [("open", None), ("state", True), ("state", False)]))
+        self.assertEqual(self.about("ses_quiet") + self.about("ses_reader"), [])
+
+    def test_after_a_restart_a_session_that_used_the_inbox_is_listed_again_on_its_next_turn(self):
+        self.call(self.start(), "ses_asks", "cli")
+        self.started.pop().unload()
+        self.log.unlink()
+        hermes = self.start()
+        for key in ("ses_asks", "ses_quiet"):
+            with hermes.turn(key, "cli", cwd=str(self.dir)):
+                pass
+        self.assertTrue(until(lambda: self.about("ses_asks") == [("open", None), ("state", True), ("state", False)]))
+        self.assertEqual(self.about("ses_quiet"), [])
 
     def test_a_stranger_session_never_opens_a_wake(self):
         hermes = self.start()

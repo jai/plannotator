@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+from pathlib import Path
 
 HOST = "hermes"
 GRANT_COMMAND = "hermes config set plugins.entries.plannotator.allow_gateway_injection true"
@@ -74,3 +75,35 @@ def injection_granted(ctx) -> bool:
 
 def wake(ctx, key: str, text: str) -> bool:
     return bool(ctx.inject_message(text, role="user", session_key=key))
+
+
+def home() -> Path:
+    try:
+        from hermes_constants import get_hermes_home
+
+        return Path(get_hermes_home())
+    except Exception:
+        return Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
+
+
+class InboxUsers:
+    """The sessions that have used the Inbox, one id per line, kept across Hermes restarts so a late reply still wakes them."""
+
+    def __init__(self):
+        self.path = home() / "plugin-data" / "plannotator" / "sessions"
+
+    def __contains__(self, session: str) -> bool:
+        try:
+            return session in self.path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return False
+
+    def add(self, session: str) -> None:
+        if session in self:
+            return
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.open("a", encoding="utf-8") as file:
+                file.write(f"{session}\n")
+        except OSError:
+            pass
